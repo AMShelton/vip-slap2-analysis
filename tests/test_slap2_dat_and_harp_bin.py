@@ -171,3 +171,19 @@ def test_timing_cache_roundtrip(tmp_path):
     t2 = read_dmd_acquisition_timing(dd, 1, prefix="acquisition_1", cache_dir=cache)
     assert t2.n_cycles == t1.n_cycles and np.array_equal(t2.cycle_start_s, t1.cycle_start_s) and t2.chunk_cycle_counts == t1.chunk_cycle_counts
     assert t2.reference_timestamp == 10_000 and t2.prefix == "acquisition_1"
+
+
+def test_timing_survives_dat_deletion_via_cache(tmp_path):
+    import shutil
+    dd = tmp_path / "dd"
+    write_dat_chunks(dd, prefix="acquisition_1", dmd=1, n_cycles=300, lines_per_cycle=20, reference_timestamp=10_000, cycles_per_chunk=100)
+    cache = tmp_path / "cache"
+    t1 = read_dmd_acquisition_timing(dd, 1, prefix="acquisition_1", cache_dir=cache)
+    for p in dd.glob("*.dat"):
+        p.unlink()
+    assert list_acquisition_prefixes(dd) == []
+    assert list_acquisition_prefixes(dd, cache_dir=cache) == ["acquisition_1"]
+    t2 = read_dmd_acquisition_timing(dd, 1, prefix="acquisition_1", cache_dir=cache)
+    assert t2.n_cycles == t1.n_cycles and np.array_equal(t2.cycle_start_s, t1.cycle_start_s) and t2.lines_per_cycle == 20
+    with pytest.raises(FileNotFoundError):
+        read_dmd_acquisition_timing(dd, 2, prefix="acquisition_1", cache_dir=cache)

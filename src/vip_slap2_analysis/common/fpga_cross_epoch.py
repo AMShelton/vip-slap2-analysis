@@ -283,7 +283,7 @@ def absolute_fpga_cycle_starts(dynamic_data_dir: PathLike, dmd: int, *, cache_di
     from vip_slap2_analysis.io.slap2_dat import list_acquisition_prefixes, read_dmd_acquisition_timing
     out: Dict[int, np.ndarray] = {}
     info: Dict[int, Dict[str, Any]] = {}
-    for i, prefix in enumerate(list_acquisition_prefixes(dynamic_data_dir), start=1):
+    for i, prefix in enumerate(list_acquisition_prefixes(dynamic_data_dir, cache_dir=cache_dir), start=1):
         try:
             t = read_dmd_acquisition_timing(dynamic_data_dir, dmd, prefix=prefix, cache_dir=cache_dir)
         except FileNotFoundError:

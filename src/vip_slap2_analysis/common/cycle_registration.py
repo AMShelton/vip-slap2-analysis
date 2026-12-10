@@ -1778,7 +1778,7 @@ def source_epochs_from_raw_dat(dynamic_data_dir: PathLike, dmd: int, *, line_rat
         list_acquisition_prefixes, read_dmd_acquisition_timing, find_meta_file, read_meta_summary,
     )
     out: List[SourceEpochCycles] = []
-    for i, prefix in enumerate(list_acquisition_prefixes(dynamic_data_dir), start=1):
+    for i, prefix in enumerate(list_acquisition_prefixes(dynamic_data_dir, cache_dir=cache_dir), start=1):
         try:
             timing = read_dmd_acquisition_timing(dynamic_data_dir, dmd, prefix=prefix, cache_dir=cache_dir)
         except FileNotFoundError:

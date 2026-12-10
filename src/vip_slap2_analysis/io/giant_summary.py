@@ -45,6 +45,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
+import warnings
+
 import h5py
 import numpy as np
 
@@ -88,6 +90,42 @@ def _read_1d(ds: h5py.Dataset, sl: slice) -> np.ndarray:
     if ds.ndim == 2 and ds.shape[1] == 1:
         return np.asarray(ds[sl, 0]).ravel()
     return np.asarray(ds[()]).ravel()[sl]
+
+
+def signal_excluded_trials(f: h5py.File, dmd: int, tnf: np.ndarray, offsets: np.ndarray, activity_channel: int = 1) -> Dict[int, str]:
+    """Trials (1-based) of one path whose extracted signal is unusable, with the reason.
+
+    A trial is excluded when, in samples taken at 25/50/75 % of the trial,
+    more than 20 % of sources have F0 below a quarter of their session-median F0
+    (``f0_collapse``: the sources left the imaged field), or at least two sources
+    have a median ``dF_ls`` above 50 and above ten times their session-median F0
+    (``runaway_dF``: ill-conditioned unmixing). Such trials pass SILo's
+    template-correlation gate (803496_2025-07-25 DMD1, trials 74-93).
+    """
+    kF0, kdF = f"Path{int(dmd)}/sources/temporal/F0", f"Path{int(dmd)}/sources/temporal/dF_ls"
+    if kF0 not in f or kdF not in f:
+        return {}
+    F0, dF = f[kF0], f[kdF]
+    ch = min(int(activity_channel) - 1, F0.shape[1] - 1)
+    n_src = int(F0.shape[2])
+    f0m = np.full((tnf.size, n_src), np.nan); dfm = np.full((tnf.size, n_src), np.nan)
+    with np.errstate(all="ignore"), warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        for i, n in enumerate(tnf):
+            if n <= 0:
+                continue
+            w = int(min(100, n))
+            starts = sorted({int(offsets[i] + max(0, min(n - w, int(q * n) - w // 2))) for q in (0.25, 0.5, 0.75)})
+            f0m[i] = np.nanmedian(np.concatenate([np.asarray(F0[a:a + w, ch, :], dtype=float) for a in starts]), axis=0)
+            parts = [np.asarray(dF[a:a + w, ch, :], dtype=float) for a in starts]
+            dfm[i] = np.nanmax(np.abs(np.stack([np.nanmedian(x, axis=0) for x in parts])), axis=0)
+        ref = np.nanmedian(f0m, axis=0)
+        collapse = np.nanmean(f0m < 0.25 * ref, axis=1) > 0.2
+        runaway = np.sum(dfm > np.maximum(50.0, 10.0 * np.abs(ref)), axis=1) >= 2
+    out: Dict[int, str] = {}
+    for i in np.flatnonzero((collapse | runaway) & (tnf > 0)):
+        out[int(i) + 1] = "+".join(r for r, hit in (("f0_collapse", collapse[i]), ("runaway_dF", runaway[i])) if hit)
+    return out
 
 
 def validate_giant_summary_schema(path: PathLike) -> Dict[str, Any]:
@@ -220,12 +258,18 @@ class GiantExperimentSummary:
                 self._tnf[dmd] = tnf
                 self._offsets[dmd] = np.concatenate([[0], np.cumsum(tnf)])
             self.activity_channel: int = int(np.asarray(f["params/activityChannel"][()]).ravel()[0]) if "params/activityChannel" in f else 1
+            # {dmd: {trial: reason}}: trials with frames whose signal is unusable (see signal_excluded_trials)
+            self.signal_excluded: Dict[int, Dict[int, str]] = {
+                dmd: signal_excluded_trials(f, dmd, self._tnf[dmd], self._offsets[dmd], self.activity_channel) for dmd in self.path_dmds
+            }
             self.analyze_hz: float = float(np.asarray(f["params/analyzeHz"][()]).ravel()[0]) if "params/analyzeHz" in f else float("nan")
         self.n_trials: int = int(max((v.size for v in self._tnf.values()), default=0))
         # keep_trials[dmd0, trial0] True when the trial contributed frames
         self.keep_trials = np.zeros((self.n_dmds, self.n_trials), dtype=bool)
         for dmd in self.path_dmds:
             self.keep_trials[dmd - 1, : self._tnf[dmd].size] = self._tnf[dmd] > 0
+            for trial in self.signal_excluded[dmd]:
+                self.keep_trials[dmd - 1, trial - 1] = False
         self.valid_trials: List[List[int]] = [list(1 + np.flatnonzero(self.keep_trials[d])) for d in range(self.n_dmds)]
         self.trials_to_analyze: List[int] = list(1 + np.flatnonzero(self.keep_trials.any(axis=0)))
         self.n_synapses: List[int] = []
@@ -343,7 +387,7 @@ class GiantExperimentSummary:
         trial0 = int(trial) - 1
         if trial0 < 0 or trial0 >= self._tnf[dmd].size:
             raise IndexError(f"trial must be in [1, {self._tnf[dmd].size}], got {trial}")
-        if self._tnf[dmd][trial0] <= 0:
+        if self._tnf[dmd][trial0] <= 0 or int(trial) in self.signal_excluded.get(dmd, {}):
             raise ValueError(f"Trial {trial} is invalid in DMD {dmd}")
         return slice(int(self._offsets[dmd][trial0]), int(self._offsets[dmd][trial0 + 1]))
 

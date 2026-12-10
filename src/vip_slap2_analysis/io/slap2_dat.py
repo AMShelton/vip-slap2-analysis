@@ -299,14 +299,25 @@ def find_dmd_dat_files(dynamic_data_dir: PathLike, dmd: int, *, prefix: Optional
     return sorted(out, key=_dat_sort_key)
 
 
-def list_acquisition_prefixes(dynamic_data_dir: PathLike) -> List[str]:
-    """Return distinct acquisition prefixes (e.g. ``acquisition_090424``) in a directory."""
+def list_acquisition_prefixes(dynamic_data_dir: PathLike, cache_dir: Optional[PathLike] = None) -> List[str]:
+    """Return distinct acquisition prefixes (e.g. ``acquisition_090424``) in a directory.
+
+    With ``cache_dir`` (the ``qc/sync/dat_timing_cache`` folder) prefixes that only survive
+    as cached timing files are included, so a session whose ``.dat`` files were deleted
+    after registration still lists its acquisitions.
+    """
     d = Path(dynamic_data_dir)
     prefixes = set()
-    for p in d.glob("*.dat"):
-        m = DAT_NAME_RE.match(p.name)
-        if m:
-            prefixes.add(m.group("prefix"))
+    if d.exists():
+        for p in d.glob("*.dat"):
+            m = DAT_NAME_RE.match(p.name)
+            if m:
+                prefixes.add(m.group("prefix"))
+    if cache_dir is not None and Path(cache_dir).exists():
+        for p in Path(cache_dir).glob("dat_timing_DMD*_*.npz"):
+            m = _TIMING_CACHE_NAME_RE.match(p.name)
+            if m:
+                prefixes.add(m.group("prefix"))
     return sorted(prefixes)
 
 
@@ -363,6 +374,23 @@ class DmdAcquisitionTiming:
 
 
 TIMING_CACHE_VERSION = 1
+_TIMING_CACHE_NAME_RE = re.compile(r"^dat_timing_DMD(?P<dmd>\d+)_(?P<prefix>.+)_(?P<key>[0-9a-f]{16})\.npz$")
+
+
+def _timing_from_cache_file(cache_path: Path, dmd: int) -> Optional["DmdAcquisitionTiming"]:
+    """Load one timing cache file; None when the version does not match."""
+    with np.load(cache_path, allow_pickle=False) as z:
+        if int(z["cache_version"]) != TIMING_CACHE_VERSION:
+            return None
+        return DmdAcquisitionTiming(
+            dmd=int(dmd), prefix=str(z["prefix"]) if str(z["prefix"]) != "" else None, files=[str(x) for x in z["files"]],
+            lines_per_cycle=int(z["lines_per_cycle"]), fpga_clock_hz=int(z["fpga_clock_hz"]),
+            reference_timestamp=int(z["reference_timestamp"]), n_cycles=int(z["n_cycles"]),
+            cycle_start_s=z["cycle_start_s"], cycle_flags=z["cycle_flags"], cycle_line_number=z["cycle_line_number"],
+            n_start_of_acq_flags=int(z["n_start_of_acq_flags"]), first_cycle_has_start_flag=bool(z["first_cycle_has_start_flag"]),
+            median_cycle_period_s=float(z["median_cycle_period_s"]), gap_indices=z["gap_indices"], gap_durations_s=z["gap_durations_s"],
+            chunk_cycle_counts=[int(x) for x in z["chunk_cycle_counts"]], has_partial_trailing_cycle=bool(z["has_partial_trailing_cycle"]),
+        )
 
 
 def _timing_cache_key(paths: Sequence[Path]) -> str:
@@ -403,19 +431,24 @@ def read_dmd_acquisition_timing(
             pfx = prefix or (DAT_NAME_RE.match(paths[0].name).group("prefix") if DAT_NAME_RE.match(paths[0].name) else "acq")
             cache_path = Path(cache_dir) / f"dat_timing_DMD{int(dmd)}_{pfx}_{key}.npz"
             if cache_path.exists():
-                with np.load(cache_path, allow_pickle=False) as z:
-                    if int(z["cache_version"]) == TIMING_CACHE_VERSION:
-                        return DmdAcquisitionTiming(
-                            dmd=int(dmd), prefix=str(z["prefix"]) if str(z["prefix"]) != "" else None, files=[str(x) for x in z["files"]],
-                            lines_per_cycle=int(z["lines_per_cycle"]), fpga_clock_hz=int(z["fpga_clock_hz"]),
-                            reference_timestamp=int(z["reference_timestamp"]), n_cycles=int(z["n_cycles"]),
-                            cycle_start_s=z["cycle_start_s"], cycle_flags=z["cycle_flags"], cycle_line_number=z["cycle_line_number"],
-                            n_start_of_acq_flags=int(z["n_start_of_acq_flags"]), first_cycle_has_start_flag=bool(z["first_cycle_has_start_flag"]),
-                            median_cycle_period_s=float(z["median_cycle_period_s"]), gap_indices=z["gap_indices"], gap_durations_s=z["gap_durations_s"],
-                            chunk_cycle_counts=[int(x) for x in z["chunk_cycle_counts"]], has_partial_trailing_cycle=bool(z["has_partial_trailing_cycle"]),
-                        )
+                cached = _timing_from_cache_file(cache_path, dmd)
+                if cached is not None:
+                    return cached
         except Exception:
             cache_path = None
+    if not paths and cache_dir is not None and Path(cache_dir).exists():
+        # The .dat files are gone (deleted after registration): use the newest cached timing for this DMD/prefix.
+        hits = []
+        for cp in Path(cache_dir).glob(f"dat_timing_DMD{int(dmd)}_*.npz"):
+            m = _TIMING_CACHE_NAME_RE.match(cp.name)
+            if m and int(m.group("dmd")) == int(dmd) and (prefix is None or m.group("prefix") == prefix):
+                hits.append(cp)
+        if hits:
+            if prefix is None and len({_TIMING_CACHE_NAME_RE.match(h.name).group("prefix") for h in hits}) > 1:
+                raise ValueError(f"DMD{dmd} cached timings span several acquisitions; pass prefix=...")
+            cached = _timing_from_cache_file(max(hits, key=lambda h: h.stat().st_mtime), dmd)
+            if cached is not None:
+                return cached
     if not paths:
         raise FileNotFoundError(f"No DMD{dmd} .dat files under {dynamic_data_dir} (prefix={prefix!r})")
     if prefix is None:

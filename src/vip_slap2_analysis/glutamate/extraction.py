@@ -526,6 +526,7 @@ def process_glutamate_extraction(
             "n_trials_total": int(exp.n_trials),
             "n_trials_valid": int(np.sum(bundle.trial_valid_mask)),
             "n_trials_invalid": int(np.sum(~bundle.trial_valid_mask)),
+            "signal_excluded_trials": {str(k): v for k, v in getattr(exp, "signal_excluded", {}).get(dmd, {}).items()},
             "trial_lengths_samples": bundle.trial_lengths_samples.tolist(),
             "reconstructed_session_span_sec": float(bundle.reconstructed_duration_sec),
             "acquired_duration_sec": float((bundle.metadata or {}).get("acquired_duration_sec", np.sum(bundle.trial_lengths_samples) / im_rate_hz)),

@@ -174,7 +174,7 @@ def write_giant_experiment_summary(
     analyze_hz: float = 200.0,
     frame_lines_by_trial: Optional[Sequence[np.ndarray]] = None,
     dF_by_trial: Optional[Sequence[np.ndarray]] = None,   # each (frames, sources) for the activity channel
-    F0_value: float = 10.0,
+    F0_value: float = 1.0e4,   # far above the default dF ramp, so the reader's runaway-dF rule is not triggered
     n_dmds: int = 1,
 ) -> None:
     """Write a GIAnT-like summary: ``/Path1`` (and optionally ``/Path2`` copy)."""

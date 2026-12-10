@@ -33,7 +33,7 @@ def test_giant_schema_validation_and_reader(tmp_path):
     assert np.isfinite(x[:, :, 0]).all() and np.isnan(x[:, :, 1]).all()
     assert x[0, 1, 0] == pytest.approx(100.0) and x[1, 0, 0] == pytest.approx(1.0)
     dff = exp.get_traces(1, 3, signal="dFF", mode="ls", channels=0)
-    assert dff.shape == (80, 5) and dff[0, 0] == pytest.approx(100.0 / 10.0)
+    assert dff.shape == (80, 5) and dff[0, 0] == pytest.approx(100.0 / 1.0e4)
     fl = exp.get_trial_source_lines(1, 3)
     assert fl[0] == 5301 and fl.size == 80
     with pytest.raises(ValueError):
@@ -191,3 +191,21 @@ def test_summary_loader_falls_back_when_modern_is_incompatible(tmp_path):
     with pytest.raises(FileNotFoundError) as exc:
         load_glutamate_summary(a)  # incompatible modern, no legacy
     assert "attempts" in str(exc.value) and "missing" in str(exc.value)
+
+
+def test_giant_reader_excludes_f0_collapse_and_runaway_trials(tmp_path):
+    import h5py
+    p = tmp_path / "experiment_summary.h5"
+    frames = [200, 200, 200, 200, 200, 200]
+    rng = np.random.default_rng(0)
+    dF = [rng.normal(0, 1, (n, 6)) for n in frames]
+    dF[4][:, :3] += 5000.0                                  # trial 5: runaway dF_ls on three sources
+    write_giant_experiment_summary(p, trial_frames=frames, n_sources=6, n_channels=1, activity_channel=1, dF_by_trial=dF, F0_value=20.0)
+    with h5py.File(p, "r+") as f:
+        f["Path1/sources/temporal/F0"][1000:1200, 0, :3] = 0.5   # trial 6: F0 collapse on half the sources
+    with GiantExperimentSummary(p) as exp:
+        assert exp.signal_excluded[1] == {5: "runaway_dF", 6: "f0_collapse"}
+        assert exp.valid_trials[0] == [1, 2, 3, 4]
+        assert exp.get_traces(1, 4).shape[0] > 0
+        with pytest.raises(ValueError):
+            exp.get_traces(1, 5)
