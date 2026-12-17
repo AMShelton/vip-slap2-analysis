@@ -641,7 +641,7 @@ def build_epoch_aware_timebase(
     :func:`vip_slap2_analysis.common.cycle_registration.source_lines_to_harp_time`.
     When present for an epoch they replace the nominal-rate ramp. The origin is
     cross-checked: ``epoch_anchor_sec[epoch]`` (behavior-relative start of the
-    source cycle holding the first retained sample; falls back to the first
+    epoch's first HARP-recorded source cycle; falls back to the first
     measured sample time) must lie within ``sample_time_tolerance_sec`` of the
     behavior epoch start (the first DI3 rise) or a ``ValueError`` is raised, so a
     registration built on a different HARP origin can never be applied silently.

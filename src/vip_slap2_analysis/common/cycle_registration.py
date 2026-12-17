@@ -1318,21 +1318,19 @@ class RegisteredSamplePlan:
         t, lab = source_lines_to_harp_time(lines_1based, ereg, lines_per_cycle=lpc, line_rate_hz=lr)
         return t - float(self.behavior_time_origin_harp_s), lab
 
-    def first_retained_cycle_start_behavior_s(
-        self, reg: "CycleRegistration", source_epoch_index: int, first_retained_line_1based: int
-    ) -> float:
-        """Behavior-relative HARP time of the start of the cycle holding ``first_retained_line_1based``.
+    def first_recorded_cycle_start_behavior_s(self, reg: "CycleRegistration", source_epoch_index: int) -> float:
+        """Behavior-relative HARP time of the start of the epoch's first HARP-recorded cycle.
 
         Used as the origin-consistency anchor: it must coincide (within HARP
-        quantization) with the behavior epoch start when the first retained
-        sample lies in the first HARP-recorded cycle.
+        quantization) with the behavior epoch start. It does not depend on which
+        trial is the first one retained, so leading invalid/excluded trials do not
+        move it.
         """
         ereg = reg.epoch_by_source_index(source_epoch_index)
         if ereg is None or ereg.cycle_index_offset is None:
             raise ValueError(f"source epoch {source_epoch_index} is not identified in the registration")
-        lpc, _lr = self._epoch_lpc_rate(reg, ereg)
-        cyc = (int(first_retained_line_1based) - 1) // lpc
         times, _labels = ereg.cycle_times_harp_s()
+        cyc = min(max(int(ereg.cycle_index_offset), 0), times.size - 1)
         return float(times[cyc] - float(self.behavior_time_origin_harp_s))
 
 
@@ -1442,8 +1440,8 @@ def registered_epoch_sample_times(
     """Measured behavior-time of every retained sample, grouped by analysis epoch.
 
     Returns ``(epoch_sample_times, epoch_sample_labels, info, epoch_anchor_sec)``;
-    ``epoch_anchor_sec`` is the behavior-relative start time of the cycle holding
-    the first retained sample of each epoch (the origin-consistency anchor), all suitable for
+    ``epoch_anchor_sec`` is the behavior-relative start time of each epoch's first
+    HARP-recorded cycle (the origin-consistency anchor), all suitable for
     :func:`vip_slap2_analysis.common.epoch_alignment.build_epoch_aware_timebase`.
     Analysis epochs whose source epoch is not identified, or whose trials lack
     source lines, are omitted (they keep the nominal-rate placement) and listed
@@ -1473,7 +1471,7 @@ def registered_epoch_sample_times(
         try:
             tt, lab = plan.lines_to_behavior_time(reg, int(s_id), np.asarray(lines)[st:st + n])
             if int(a_id) not in anchors:
-                anchors[int(a_id)] = plan.first_retained_cycle_start_behavior_s(reg, int(s_id), int(np.asarray(lines)[st]))
+                anchors[int(a_id)] = plan.first_recorded_cycle_start_behavior_s(reg, int(s_id))
                 ereg = reg.epoch_by_source_index(int(s_id))
                 if ereg is not None and ereg.anchor_tolerance_s:
                     tolerances[int(a_id)] = float(ereg.anchor_tolerance_s)

@@ -226,6 +226,29 @@ def test_placeholder_trials_without_lines_are_dropped_not_guessed():
     assert plan.trial_leading_samples == {2: 0, 3: 0}   # trial 2 starts after the unrecorded cycles
 
 
+def test_origin_anchor_ignores_leading_excluded_trial():
+    """A leading trial without data must not move the origin anchor off the behavior epoch start."""
+    from vip_slap2_analysis.common.epoch_alignment import build_epoch_aware_timebase
+    import pandas as pd
+
+    truth = _truth()
+    reg = _reg(truth, truth[0] - 0.002, truth[-1] + 5, inputs={"behavior_time_origin_harp_s": 900.0})
+    lines = np.arange(1, N * LPC, 53)
+    a, b, c = np.array_split(lines, 3)
+    trial_lines = {2: b, 3: c}                              # trial 1 excluded
+    plan = plan_registered_samples(reg, trial_source_lines=trial_lines, trial_source_epoch=[1, 1, 1], behavior_time_origin_harp_s=900.0)
+    lengths = [0, len(b), len(c)]
+    times, labels, info, anchors = registered_epoch_sample_times(
+        reg, plan, trial_source_lines=trial_lines, source_trial_epoch=[1, 1, 1], analysis_trial_epoch=[1, 1, 1],
+        trial_lengths_samples=lengths, trial_source_start_samples=[0, 0, 0])
+    assert anchors[1] == pytest.approx(truth[0] - 900.0, abs=1e-9)
+    epoch_df = pd.DataFrame([{"epoch_index": 1, "start_time": truth[0] - 900.0, "end_time": truth[-1] - 900.0}])
+    tb = build_epoch_aware_timebase(lengths, sample_rate_hz=200.0, epoch_df=epoch_df, trial_epoch=[1, 1, 1],
+                                    epoch_sample_times_sec=times, epoch_sample_time_labels=labels, epoch_anchor_sec=anchors)
+    assert tb.timebase_sec[0] == pytest.approx(times[1][0])   # first kept sample keeps its measured time in trial 2
+    assert tb.timebase_sec[0] > truth[0] - 900.0 + 1.0
+
+
 def test_source_side_gaps_refuse_count_registration():
     truth = _truth()
     src = SourceEpochCycles(epoch_index=1, n_cycles=N, lines_per_cycle=LPC, line_rate_hz=LINE_RATE, n_source_gaps=2)

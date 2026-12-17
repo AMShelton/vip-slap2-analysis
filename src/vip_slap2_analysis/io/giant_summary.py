@@ -41,6 +41,7 @@ empty results and clock QC reports ``unavailable`` rather than guessing.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
@@ -296,6 +297,14 @@ class GiantExperimentSummary:
                 self.trial_epoch = te.astype(int)
                 self.trial_epoch_source = "trial_table.h5:/epoch"
                 self.n_epochs = int(np.max(self.trial_epoch[self.trial_epoch > 0])) if np.any(self.trial_epoch > 0) else 0
+                # buildTrialTableSLAP2(..., useAllFiles=true) labels every trial epoch 1 even when the files
+                # span several saved acquisitions. The acquisition prefix of each trial's file is then the
+                # only record of the source epoch (source line indices restart at each acquisition).
+                acq = self._acquisition_index_from_filenames(self._trial_table.get("filename"), self.trial_epoch.size)
+                if self.n_epochs == 1 and acq is not None and int(acq.max()) > 1:
+                    self.trial_epoch = np.where(self.trial_epoch > 0, acq, self.trial_epoch).astype(int)
+                    self.trial_epoch_source = "trial_table.h5:/filename acquisition prefix (/epoch is a single label)"
+                    self.n_epochs = int(acq.max())
         if self.trial_epoch is None and self.n_trials:
             self.trial_epoch = np.ones((self.n_trials,), dtype=int)
             self.trial_epoch_source = "assumed_single_epoch"
@@ -342,6 +351,25 @@ class GiantExperimentSummary:
                 return cand
             base = base.parent
         return None
+
+    @staticmethod
+    def _acquisition_index_from_filenames(filenames: Any, n_trials: int) -> Optional[np.ndarray]:
+        """1-based acquisition index per trial, in order of first appearance of ``acquisition_<stamp>``
+        in the trial table's file names; None unless every trial names one."""
+        if filenames is None:
+            return None
+        fn = np.atleast_2d(np.asarray(filenames, dtype=object))
+        col = fn[:, 0] if fn.shape[0] == n_trials else (fn[0, :] if fn.shape[1] == n_trials else None)
+        if col is None:
+            return None
+        order: Dict[str, int] = {}
+        out = np.zeros((n_trials,), dtype=int)
+        for i, name in enumerate(col):
+            m = re.search(r"acquisition_\d+", str(name))
+            if m is None:
+                return None
+            out[i] = order.setdefault(m.group(0), len(order) + 1)
+        return out
 
     @staticmethod
     def _read_trial_table(path: Path) -> Dict[str, Any]:

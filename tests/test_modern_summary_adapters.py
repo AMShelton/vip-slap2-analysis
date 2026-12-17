@@ -43,6 +43,23 @@ def test_giant_schema_validation_and_reader(tmp_path):
     exp.close()
 
 
+def test_giant_reader_takes_epochs_from_acquisition_prefix_when_labels_are_single(tmp_path):
+    import h5py
+    p = tmp_path / "experiment_summary.h5"
+    lines = [np.arange(1, 5301, 53), np.arange(5301, 10601, 53), np.arange(1, 5301, 53)]   # lines restart at acquisition 2
+    write_giant_experiment_summary(p, trial_frames=[100, 100, 100], n_sources=3, n_channels=2, activity_channel=2,
+                                   frame_lines_by_trial=lines)
+    tt = tmp_path / "trial_table.h5"
+    write_giant_trial_table(tt, epoch_by_trial=[1, 1, 1], first_line=[1, 5301, 1], last_line=[5300, 10600, 5300])
+    names = [f"acquisition_{a}_DMD{d}-TRIAL000001-CYCLE-000000.dat" for a in ("140646", "140646", "142019") for d in (1, 2)]
+    with h5py.File(tt, "a") as f:
+        f.create_dataset("filename", data=np.array(names, dtype="S").reshape(3, 2))
+    exp = GiantExperimentSummary(p)
+    assert exp.trial_epoch.tolist() == [1, 1, 2] and exp.n_epochs == 2
+    assert "acquisition prefix" in exp.trial_epoch_source
+    exp.close()
+
+
 def test_giant_reader_rejects_incompatible_file(tmp_path):
     import h5py
     p = tmp_path / "experiment_summary.h5"
