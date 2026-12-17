@@ -95,12 +95,14 @@ def _read_1d(ds: h5py.Dataset, sl: slice) -> np.ndarray:
 def signal_excluded_trials(f: h5py.File, dmd: int, tnf: np.ndarray, offsets: np.ndarray, activity_channel: int = 1) -> Dict[int, str]:
     """Trials (1-based) of one path whose extracted signal is unusable, with the reason.
 
-    A trial is excluded when, in samples taken at 25/50/75 % of the trial,
-    more than 20 % of sources have F0 below a quarter of their session-median F0
-    (``f0_collapse``: the sources left the imaged field), or at least two sources
-    have a median ``dF_ls`` above 50 and above ten times their session-median F0
-    (``runaway_dF``: ill-conditioned unmixing). Such trials pass SILo's
-    template-correlation gate (803496_2025-07-25 DMD1, trials 74-93).
+    Every trial is read in full and cut into consecutive 100-frame windows. A trial
+    is excluded when, in any window, more than 20 % of sources have a median F0
+    below a quarter of their session-median F0 (``f0_collapse``: the sources left
+    the imaged field), or at least two sources have a median ``dF_ls`` above 50 and
+    above ten times their session-median F0 (``runaway_dF``: ill-conditioned
+    unmixing). Such trials pass SILo's template-correlation gate
+    (803496_2025-07-25 DMD1, trials 74-93; trials 72-73 are affected for part of
+    the trial only, which three sampled windows missed).
     """
     kF0, kdF = f"Path{int(dmd)}/sources/temporal/F0", f"Path{int(dmd)}/sources/temporal/dF_ls"
     if kF0 not in f or kdF not in f:
@@ -108,19 +110,24 @@ def signal_excluded_trials(f: h5py.File, dmd: int, tnf: np.ndarray, offsets: np.
     F0, dF = f[kF0], f[kdF]
     ch = min(int(activity_channel) - 1, F0.shape[1] - 1)
     n_src = int(F0.shape[2])
+    win = 100
+    f0w: Dict[int, np.ndarray] = {}                      # trial index -> (windows, sources) median F0
     f0m = np.full((tnf.size, n_src), np.nan); dfm = np.full((tnf.size, n_src), np.nan)
     with np.errstate(all="ignore"), warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
         for i, n in enumerate(tnf):
             if n <= 0:
                 continue
-            w = int(min(100, n))
-            starts = sorted({int(offsets[i] + max(0, min(n - w, int(q * n) - w // 2))) for q in (0.25, 0.5, 0.75)})
-            f0m[i] = np.nanmedian(np.concatenate([np.asarray(F0[a:a + w, ch, :], dtype=float) for a in starts]), axis=0)
-            parts = [np.asarray(dF[a:a + w, ch, :], dtype=float) for a in starts]
-            dfm[i] = np.nanmax(np.abs(np.stack([np.nanmedian(x, axis=0) for x in parts])), axis=0)
+            a = int(offsets[i]); n_win = max(1, int(n) // win); used = int(n) if n < win else n_win * win
+            x0 = np.asarray(F0[a:a + used, ch, :], dtype=float).reshape(n_win, -1, n_src)
+            xd = np.asarray(dF[a:a + used, ch, :], dtype=float).reshape(n_win, -1, n_src)
+            f0w[i] = np.nanmedian(x0, axis=1)
+            f0m[i] = np.nanmedian(f0w[i], axis=0)
+            dfm[i] = np.nanmax(np.abs(np.nanmedian(xd, axis=1)), axis=0)
         ref = np.nanmedian(f0m, axis=0)
-        collapse = np.nanmean(f0m < 0.25 * ref, axis=1) > 0.2
+        collapse = np.zeros(tnf.size, dtype=bool)
+        for i, w in f0w.items():
+            collapse[i] = bool(np.any(np.nanmean(w < 0.25 * ref, axis=1) > 0.2))
         runaway = np.sum(dfm > np.maximum(50.0, 10.0 * np.abs(ref)), axis=1) >= 2
     out: Dict[int, str] = {}
     for i in np.flatnonzero((collapse | runaway) & (tnf > 0)):

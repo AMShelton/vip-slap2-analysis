@@ -196,13 +196,13 @@ def test_summary_loader_falls_back_when_modern_is_incompatible(tmp_path):
 def test_giant_reader_excludes_f0_collapse_and_runaway_trials(tmp_path):
     import h5py
     p = tmp_path / "experiment_summary.h5"
-    frames = [200, 200, 200, 200, 200, 200]
+    frames = [200, 200, 200, 200, 600, 200]
     rng = np.random.default_rng(0)
     dF = [rng.normal(0, 1, (n, 6)) for n in frames]
-    dF[4][:, :3] += 5000.0                                  # trial 5: runaway dF_ls on three sources
+    dF[4][100:200, :3] += 5000.0                            # trial 5: runaway dF_ls on three sources, in one 100-frame window only
     write_giant_experiment_summary(p, trial_frames=frames, n_sources=6, n_channels=1, activity_channel=1, dF_by_trial=dF, F0_value=20.0)
     with h5py.File(p, "r+") as f:
-        f["Path1/sources/temporal/F0"][1000:1200, 0, :3] = 0.5   # trial 6: F0 collapse on half the sources
+        f["Path1/sources/temporal/F0"][1400:1600, 0, :3] = 0.5   # trial 6: F0 collapse on half the sources
     with GiantExperimentSummary(p) as exp:
         assert exp.signal_excluded[1] == {5: "runaway_dF", 6: "f0_collapse"}
         assert exp.valid_trials[0] == [1, 2, 3, 4]
